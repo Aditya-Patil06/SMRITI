@@ -1,0 +1,55 @@
+# Version control
+.git
+.gitignore
+.github
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# Local databases, caches, exports, and logs
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+storage/
+data/
+exports/
+*.log
+
+# Tests, frontend, docs, and build artifacts
+tests/
+frontend/
+docs/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+ENV/
+
+# Container / compose files not needed in build context
+docker-compose.yml
+Dockerfile
+.dockerignore
+
+# IDE & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

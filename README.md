@@ -162,7 +162,7 @@ Exports can be executed globally or scoped to specific workspaces. Imports valid
 
 | Subsystem | Status | Implementation Details |
 | :--- | :--- | :--- |
-| **Database Migrations** | **IMPLEMENTED** | Alembic migration sequence (`84f31e60a4d2` initial schema, `c2b49b035a68` Phase 2, `5032740e5b4c` Phase 3 embeddings) managing all tables and indexes. |
+| **Database Migrations** | **IMPLEMENTED** | Alembic migration sequence (`84f31e60a4d2` initial schema, `c2b49b035a68` Phase 2, `5032740e5b4c` Phase 3 embeddings, `9f4c2e1b7a3d` Stage 2 PostgreSQL hardening, `b7e1d4a9c2f0` Stage 2 multi-user auth & audit, `d4a8f1c3e9b2` Stage 3 temporal validity, `e9c2b5d8f1a4` Stage 3 workspace shares) managing all tables and indexes. |
 | **PostgreSQL & pgvector Store** | **IMPLEMENTED** | Production `PgVectorStore` with pgvector cosine distance (`<=>`), transparent proxy routing (`InMemoryVectorStore` fallback on SQLite), and index rebuild via `rebuild_from_db()`. |
 | **Bounded Filtered Vector Search** | **IMPLEMENTED** | Bounded SQL pagination (`LIMIT :limit OFFSET :offset`, `page_size = max(top_k * 2, 50)`) with deterministic `(distance, memory_id)` tie-breaking and early termination when post-filtering with `filter_fn`. |
 | **Embedding Providers** | **IMPLEMENTED** | `MockEmbeddingProvider` (deterministic unit testing & adversarial fixtures) and `LocalEmbeddingProvider` (using optional `sentence-transformers`, defaulting to `all-MiniLM-L6-v2`). |
@@ -393,7 +393,11 @@ The development of Project SMRITI follows a capability-based progression:
 │   └── versions/                 # Versioned migration revisions
 │       ├── 84f31e60a4d2_initial_schema.py
 │       ├── c2b49b035a68_phase_2_intelligent_memory.py
-│       └── 5032740e5b4c_phase_3_embeddings.py
+│       ├── 5032740e5b4c_phase_3_embeddings.py
+│       ├── 9f4c2e1b7a3d_stage2_pg_hardening.py
+│       ├── b7e1d4a9c2f0_stage2_multi_user_auth_audit.py
+│       ├── d4a8f1c3e9b2_stage3_temporal_validity.py
+│       └── e9c2b5d8f1a4_stage3_workspace_shares.py
 ├── alembic.ini                   # Alembic configuration
 ├── frontend/                     # Web Control Center (React + TypeScript + Vite)
 │   ├── src/

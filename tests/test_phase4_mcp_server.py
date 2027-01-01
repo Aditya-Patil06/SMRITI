@@ -150,17 +150,20 @@ def mcp_test_db(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tool_registration(mcp_test_db):
-    """Ensure exactly four expected tools are registered with proper descriptions."""
+    """Ensure exactly seven read-only tools are registered with proper descriptions."""
     server = create_mcp_server()
     tools = await server.list_tools()
 
     tool_names = [t.name for t in tools]
-    assert len(tool_names) == 4
+    assert len(tool_names) == 7
     assert sorted(tool_names) == sorted([
         "list_workspaces",
         "list_projects",
         "search_memories",
-        "build_context_package"
+        "build_context_package",
+        "get_memory_versions",
+        "get_shared_memory",
+        "get_shared_subgraph",
     ])
 
     tool_map = {t.name: t for t in tools}
@@ -168,6 +171,9 @@ async def test_tool_registration(mcp_test_db):
     assert "projects" in tool_map["list_projects"].description.lower()
     assert "search" in tool_map["search_memories"].description.lower()
     assert "context" in tool_map["build_context_package"].description.lower()
+    assert "versions" in tool_map["get_memory_versions"].description.lower()
+    assert "read_shared" in tool_map["get_shared_memory"].description.lower()
+    assert "read_shared" in tool_map["get_shared_subgraph"].description.lower()
 
 
 @pytest.mark.asyncio
@@ -513,7 +519,8 @@ async def test_error_sanitization_no_sensitive_or_raw_exception_leak(mcp_test_db
     def faulty_search(*args, **kwargs):
         raise RuntimeError(sensitive_diagnostic)
 
-    monkeypatch.setattr(mcp_server_module.retrieval_engine, "search", faulty_search)
+    import smriti.retrieval as retrieval_module
+    monkeypatch.setattr(retrieval_module.retrieval_engine, "search", faulty_search)
 
     with pytest.raises(ToolError) as exc_info:
         await server.call_tool("search_memories", {"query": "test query", "workspace_id": "ws-personal"})
@@ -531,7 +538,8 @@ async def test_error_sanitization_no_sensitive_or_raw_exception_leak(mcp_test_db
     def faulty_build(*args, **kwargs):
         raise ValueError("Sensitive token leaked in exception: sk-proj-1234567890abcdef")
 
-    monkeypatch.setattr(mcp_server_module.context_engine, "build_context", faulty_build)
+    import smriti.context_engine as context_module
+    monkeypatch.setattr(context_module.context_engine, "build_context", faulty_build)
 
     with pytest.raises(ToolError) as exc_ctx:
         await server.call_tool(
@@ -729,12 +737,15 @@ async def test_mcp_subprocess_stdio_launch(tmp_path):
             # Verify tool discovery
             tool_list = await session.list_tools()
             tool_names = [t.name for t in tool_list.tools]
-            assert len(tool_names) == 4
+            assert len(tool_names) == 7
             assert sorted(tool_names) == sorted([
                 "list_workspaces",
                 "list_projects",
                 "search_memories",
                 "build_context_package",
+                "get_memory_versions",
+                "get_shared_memory",
+                "get_shared_subgraph",
             ])
 
             # Verify tool execution

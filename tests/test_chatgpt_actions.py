@@ -421,13 +421,13 @@ def test_vector_file_update_detected_and_reloaded(auth_client, actions_test_db):
 
 
 def test_cache_refresh_failure_fails_closed_with_sanitized_503(auth_client, monkeypatch):
-    """Failure during cache refresh fails closed with sanitized HTTP 503."""
+    """Failure during DB-native graph expansion fails closed with sanitized HTTP 503."""
     headers = {"Authorization": f"Bearer {TEST_ACTIONS_API_KEY}"}
 
-    def failing_graph_sync(*args, **kwargs):
-        raise RuntimeError("Internal database connectivity error during graph sync")
+    def failing_graph_query(*args, **kwargs):
+        raise RuntimeError("Internal database connectivity error during graph query")
 
-    monkeypatch.setattr(actions_module.graph_service, "sync_from_db", failing_graph_sync)
+    monkeypatch.setattr(actions_module.graph_service, "find_connected_memories_weighted_db", failing_graph_query)
 
     res = auth_client.get("/actions/search?query=PostgreSQL&workspace_id=ws-u1", headers=headers)
     assert res.status_code == 503

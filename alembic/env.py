@@ -15,7 +15,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 from smriti.models import Base
-from smriti.config import settings
+from smriti.config import normalize_database_url, settings
 
 target_metadata = Base.metadata
 
@@ -27,7 +27,7 @@ target_metadata = Base.metadata
 
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""
-    url = settings.database_url
+    url = normalize_database_url(settings.database_url)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -41,9 +41,10 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
+    url = normalize_database_url(settings.database_url)
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = settings.database_url
-    connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+    configuration["sqlalchemy.url"] = url
+    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     connectable = engine_from_config(
         configuration,
         prefix="sqlalchemy.",

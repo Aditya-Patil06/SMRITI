@@ -8,6 +8,10 @@ class EmbeddingProvider(abc.ABC):
     def embed(self, text: str) -> List[float]:
         pass
 
+    def embed_batch(self, texts: List[str]) -> List[List[float]]:
+        """Embed a batch of texts; providers may override for vectorized inference."""
+        return [self.embed(t) for t in texts]
+
     @property
     @abc.abstractmethod
     def model_name(self) -> str:
@@ -98,6 +102,13 @@ if HAS_SENTENCE_TRANSFORMERS:
             model = self._get_model()
             # Convert to list of floats
             return [float(x) for x in model.encode(text)]
+
+        def embed_batch(self, texts: List[str]) -> List[List[float]]:
+            if not texts:
+                return []
+            model = self._get_model()
+            encoded = model.encode(texts)
+            return [[float(x) for x in row] for row in encoded]
 
         @property
         def model_name(self) -> str:

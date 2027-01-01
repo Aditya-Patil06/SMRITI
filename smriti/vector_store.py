@@ -19,6 +19,12 @@ class VectorFilter(BaseModel):
     include_superseded: bool = False
     model_name: Optional[str] = None
     model_version: Optional[str] = None
+    allowed_doc_ids: Optional[List[str]] = None
+
+# Fallback confidence used when legacy/raw-SQL Memory rows store NULL.
+# Matches the ORM Python-side default on Memory.confidence (1.0).
+DEFAULT_CONFIDENCE = 1.0
+
 
 class BaseVectorStore:
     def upsert(self, doc_id: str, text: str, meta: Optional[Dict[str, Any]] = None, auto_save: bool = True):
@@ -32,7 +38,8 @@ class BaseVectorStore:
         query: str,
         top_k: int = 10,
         filters: Optional[VectorFilter] = None,
-        filter_fn: Optional[Callable[[Dict[str, Any]], bool]] = None
+        filter_fn: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        session: Optional[Session] = None,
     ) -> List[Tuple[str, float, Dict[str, Any]]]:
         raise NotImplementedError
 
@@ -127,7 +134,8 @@ class InMemoryVectorStore(BaseVectorStore):
         query: str,
         top_k: int = 10,
         filters: Optional[VectorFilter] = None,
-        filter_fn: Optional[Callable[[Dict[str, Any]], bool]] = None
+        filter_fn: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        session: Optional[Session] = None,
     ) -> List[Tuple[str, float, Dict[str, Any]]]:
         if not self.vectors:
             return []
@@ -136,6 +144,9 @@ class InMemoryVectorStore(BaseVectorStore):
         results = []
 
         for doc_id, doc_vec in self.vectors.items():
+            if filters and filters.allowed_doc_ids is not None and doc_id not in filters.allowed_doc_ids:
+                continue
+
             meta = self.metadata.get(doc_id, {})
 
             if filter_fn and not filter_fn(meta):
@@ -168,7 +179,7 @@ class InMemoryVectorStore(BaseVectorStore):
                 "project_id": mem.project_id,
                 "memory_type": mem.memory_type,
                 "status": mem.status,
-                "confidence": mem.confidence
+                "confidence": mem.confidence if mem.confidence is not None else DEFAULT_CONFIDENCE
             }
             text_to_embed = f"{mem.statement} {mem.rationale or ''}"
             vec = np.array(self.embedding_provider.embed(text_to_embed), dtype=np.float32)
@@ -186,10 +197,21 @@ class PgVectorStore(BaseVectorStore):
         self.db_session_factory = db_session_factory
         self.model_name = embedding_provider.model_name
         self.model_version = embedding_provider.model_version
-        self.dimension = embedding_provider.dimension
+        # Lazily resolved so constructing PgVectorStore never triggers model downloads/loads.
+        self._dimension: Optional[int] = None
         self.storage_path = storage_path or os.path.join(settings.storage_dir, "vectors.json")
         self.vectors: Dict[str, np.ndarray] = {}
         self.metadata: Dict[str, Dict[str, Any]] = {}
+
+    @property
+    def dimension(self) -> int:
+        if self._dimension is None:
+            self._dimension = self.embedding_provider.dimension
+        return self._dimension
+
+    @dimension.setter
+    def dimension(self, value: int) -> None:
+        self._dimension = value
 
     def _hash(self, text: str) -> str:
         return hashlib.sha256(text.encode('utf-8')).hexdigest()
@@ -290,6 +312,12 @@ class PgVectorStore(BaseVectorStore):
         if filters.project_id:
             clause += " AND m.project_id = :p_id"
             params["p_id"] = filters.project_id
+        if filters.allowed_doc_ids is not None:
+            if not filters.allowed_doc_ids:
+                clause += " AND 1=0"
+            else:
+                clause += " AND m.id = ANY(:allowed_doc_ids)"
+                params["allowed_doc_ids"] = list(filters.allowed_doc_ids)
         if not filters.include_superseded:
             clause += " AND m.status NOT IN ('superseded', 'forgotten')"
         else:
@@ -309,7 +337,7 @@ class PgVectorStore(BaseVectorStore):
                 "project_id": row.project_id,
                 "memory_type": row.memory_type,
                 "status": row.status,
-                "confidence": row.confidence
+                "confidence": row.confidence if row.confidence is not None else DEFAULT_CONFIDENCE
             }
             if filter_fn and not filter_fn(meta):
                 continue
@@ -368,7 +396,7 @@ class PgVectorStore(BaseVectorStore):
                     "project_id": row.project_id,
                     "memory_type": row.memory_type,
                     "status": row.status,
-                    "confidence": row.confidence
+                    "confidence": row.confidence if row.confidence is not None else DEFAULT_CONFIDENCE
                 }
                 if filter_fn(meta):
                     hits.append((row.memory_id, row.similarity, meta))
@@ -387,42 +415,51 @@ class PgVectorStore(BaseVectorStore):
         query: str,
         top_k: int = 10,
         filters: Optional[VectorFilter] = None,
-        filter_fn: Optional[Callable[[Dict[str, Any]], bool]] = None
+        filter_fn: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        session: Optional[Session] = None,
     ) -> List[Tuple[str, float, Dict[str, Any]]]:
         if top_k <= 0:
             return []
 
         q_vec = self.embedding_provider.embed(query)
+        dim = self.dimension
         # Vector literal
         vec_str = "[" + ",".join(map(str, q_vec)) + "]"
 
-        db = self.db_session_factory()
+        db = session if session is not None else self.db_session_factory()
+        should_close = session is None
         try:
             params: Dict[str, Any] = {
                 "vec": vec_str,
                 "m_name": self.model_name,
                 "m_version": self.model_version,
-                "m_dim": self.dimension
+                "m_dim": dim,
             }
 
             filter_clauses = self._build_search_filters(filters, params)
             if filters:
-                # Enable transaction-local iterative scan for HNSW when filters are present
+                # Enable transaction-local iterative scan for HNSW when filters are present.
+                # Wrap in a SAVEPOINT when supported so a failure on older pgvector versions
+                # cannot abort a caller-owned PostgreSQL transaction.
                 try:
-                    db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+                    if hasattr(db, "begin_nested"):
+                        with db.begin_nested():
+                            db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+                    else:
+                        db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
                 except Exception:
                     # Guard for pgvector versions or dialects where iterative_scan is not supported
                     pass
 
             base_sql = f"""
-            SELECT e.memory_id, 1 - (e.embedding::vector({self.dimension}) <=> :vec) as similarity,
+            SELECT e.memory_id, 1 - (e.embedding::vector({dim}) <=> :vec) as similarity,
                    m.workspace_id, m.project_id, m.memory_type, m.status, m.confidence
             FROM embedding_metadata e
             JOIN memories m ON e.memory_id = m.id
             WHERE e.model_name = :m_name
               AND e.model_version = :m_version
               AND e.embedding_dimension = :m_dim{filter_clauses}
-            ORDER BY e.embedding::vector({self.dimension}) <=> :vec, e.memory_id
+            ORDER BY e.embedding::vector({dim}) <=> :vec, e.memory_id
             """
 
             if filter_fn is None:
@@ -437,7 +474,8 @@ class PgVectorStore(BaseVectorStore):
 
             return self._paginate_filtered_hits(db, base_sql, params, top_k, filter_fn)
         finally:
-            db.close()
+            if should_close:
+                db.close()
 
     def rebuild_from_db(self, db: Session) -> int:
         from smriti.models import Memory
@@ -450,17 +488,25 @@ class PgVectorStore(BaseVectorStore):
         db.commit()
         return count
 
+SUPPORTED_EMBEDDING_PROVIDERS = ("local", "mock")
+
 _provider_instance = None
 _vector_store_instance = None
 
 def get_embedding_provider():
     global _provider_instance
     if _provider_instance is None:
-        provider_name = settings.embedding_provider
+        provider_name = (settings.embedding_provider or "").strip().lower()
         if provider_name == "local":
             _provider_instance = LocalEmbeddingProvider(model_name=settings.embedding_model)
-        else:
+        elif provider_name == "mock":
             _provider_instance = MockEmbeddingProvider()
+        else:
+            supported = ", ".join(SUPPORTED_EMBEDDING_PROVIDERS)
+            raise ValueError(
+                f"Unsupported SMRITI_EMBEDDING_PROVIDER: {settings.embedding_provider!r}. "
+                f"Supported providers are: {supported}."
+            )
     return _provider_instance
 
 def get_vector_store():

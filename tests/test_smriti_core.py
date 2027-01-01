@@ -100,12 +100,14 @@ def test_memory_extraction():
     assert "problem" in types
     assert "technology" in types
 
-def test_vector_store_similarity():
+def test_vector_store_similarity(tmp_path):
+    storage_file = str(tmp_path / "similarity_vectors.json")
     emb = EmbeddingService(dimension=64)
-    vstore = VectorStore(emb)
+    vstore = VectorStore(emb, storage_path=storage_file)
     vstore.upsert("doc1", "FastAPI web framework with Python", {"project": "smriti"})
     vstore.upsert("doc2", "React frontend user interface", {"project": "smriti"})
 
+    assert os.path.exists(storage_file)
     hits = vstore.search("FastAPI backend", top_k=1)
     assert len(hits) == 1
     assert hits[0][0] == "doc1"

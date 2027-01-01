@@ -139,6 +139,28 @@ class StructuredClaim(BaseModel):
     scope: Optional[Dict[str, Any]] = None  # e.g. {"env": "prod", "component": "backend"}
     temporal_context: Optional[str] = None
 
+class FreshnessMetadata(BaseModel):
+    state: str
+    age_days: Optional[float] = None
+    last_confirmed_at: Optional[datetime] = None
+    decay_factor: float
+    is_stale: bool
+
+
+class MemoryVersionRead(BaseModel):
+    id: str
+    memory_id: str
+    version_number: float
+    statement: str
+    rationale: Optional[str] = None
+    structured_claim: Optional[Dict[str, Any]] = None
+    details: Optional[Dict[str, Any]] = None
+    status: str
+    change_reason: Optional[str] = None
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
 class MemoryBase(BaseModel):
     memory_type: str
     statement: str
@@ -149,6 +171,9 @@ class MemoryBase(BaseModel):
     confidence: float = 1.0
     extraction_method: str = "rule_heuristic"
     project_id: Optional[str] = None
+    valid_from: Optional[datetime] = None
+    valid_until: Optional[datetime] = None
+    stale_after: Optional[datetime] = None
 
 class MemoryCreate(MemoryBase):
     workspace_id: Optional[str] = None
@@ -162,6 +187,9 @@ class MemoryUpdate(BaseModel):
     status: Optional[str] = None
     confidence: Optional[float] = None
     change_reason: Optional[str] = None
+    valid_from: Optional[datetime] = None
+    valid_until: Optional[datetime] = None
+    stale_after: Optional[datetime] = None
 
 class MemoryRead(MemoryBase):
     id: str
@@ -173,6 +201,7 @@ class MemoryRead(MemoryBase):
     created_at: datetime
     updated_at: datetime
     last_confirmed_at: datetime
+    freshness: Optional[FreshnessMetadata] = None
     model_config = ConfigDict(from_attributes=True)
 
 # --- Explain Provenance ---
@@ -245,3 +274,4 @@ class SearchResultItem(BaseModel):
     content: str
     score: float
     metadata: Dict[str, Any] = {}
+    freshness: Optional[FreshnessMetadata] = None

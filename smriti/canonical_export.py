@@ -122,7 +122,10 @@ class CanonicalExportEngine:
         }
 
         def serialize_dt(dt):
-            return dt.isoformat() if dt else None
+            if not dt:
+                return None
+            normalized = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+            return normalized.isoformat()
 
         bundle = {
             "manifest": manifest,
@@ -221,7 +224,10 @@ class CanonicalExportEngine:
                     "superseded_by_id": m.superseded_by_id,
                     "created_at": serialize_dt(m.created_at),
                     "updated_at": serialize_dt(m.updated_at),
-                    "last_confirmed_at": serialize_dt(m.last_confirmed_at)
+                    "last_confirmed_at": serialize_dt(m.last_confirmed_at),
+                    "valid_from": serialize_dt(m.valid_from),
+                    "valid_until": serialize_dt(m.valid_until),
+                    "stale_after": serialize_dt(m.stale_after)
                 }
                 for m in memories
             ],
@@ -269,6 +275,7 @@ class CanonicalExportEngine:
             "relationships": [
                 {
                     "id": e.id,
+                    "workspace_id": e.workspace_id,
                     "source_type": e.source_type,
                     "source_id": e.source_id,
                     "relation": e.relation,
@@ -365,7 +372,8 @@ class CanonicalExportEngine:
 
         def parse_dt(val, default_now=True):
             if val:
-                return parser.parse(val)
+                parsed = parser.parse(val)
+                return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
             return datetime.now(timezone.utc) if default_now else None
 
         # Atomic transaction
@@ -534,7 +542,10 @@ class CanonicalExportEngine:
                         superseded_by_id=mem_data.get("superseded_by_id"),
                         created_at=parse_dt(mem_data.get("created_at")),
                         updated_at=parse_dt(mem_data.get("updated_at")),
-                        last_confirmed_at=parse_dt(mem_data.get("last_confirmed_at"))
+                        last_confirmed_at=parse_dt(mem_data.get("last_confirmed_at")),
+                        valid_from=parse_dt(mem_data.get("valid_from"), default_now=False),
+                        valid_until=parse_dt(mem_data.get("valid_until"), default_now=False),
+                        stale_after=parse_dt(mem_data.get("stale_after"), default_now=False)
                     )
                     db.add(mem)
                     counts["memories"] += 1
@@ -562,6 +573,7 @@ class CanonicalExportEngine:
                 if not db.query(RelationshipEdge).filter(RelationshipEdge.id == e_data["id"]).first():
                     edge = RelationshipEdge(
                         id=e_data["id"],
+                        workspace_id=e_data.get("workspace_id"),
                         source_type=e_data["source_type"],
                         source_id=e_data["source_id"],
                         relation=e_data["relation"],

@@ -1,16 +1,67 @@
-version: '3.8'
-
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
-      POSTGRES_DB: smriti_test
+      POSTGRES_USER: ${POSTGRES_USER:-smriti}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in your environment or .env file}
+      POSTGRES_DB: ${POSTGRES_DB:-smriti}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  actions:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SMRITI_ENV: ${SMRITI_ENV:-production}
+      SMRITI_DEBUG: ${SMRITI_DEBUG:-false}
+      SMRITI_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-smriti}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in your environment or .env file}@postgres:5432/${POSTGRES_DB:-smriti}
+      SMRITI_DB_POOL_SIZE: ${SMRITI_DB_POOL_SIZE:-5}
+      SMRITI_DB_MAX_OVERFLOW: ${SMRITI_DB_MAX_OVERFLOW:-10}
+      SMRITI_DB_POOL_TIMEOUT: ${SMRITI_DB_POOL_TIMEOUT:-30}
+      SMRITI_DB_POOL_RECYCLE: ${SMRITI_DB_POOL_RECYCLE:-1800}
+      SMRITI_DB_POOL_PRE_PING: ${SMRITI_DB_POOL_PRE_PING:-true}
+      SMRITI_SECRET_KEY: ${SMRITI_SECRET_KEY:?SMRITI_SECRET_KEY must be set to a random non-default value}
+      SMRITI_CORS_ORIGINS: ${SMRITI_CORS_ORIGINS:-[]}
+      SMRITI_EMBEDDING_PROVIDER: ${SMRITI_EMBEDDING_PROVIDER:-local}
+      SMRITI_EMBEDDING_MODEL: ${SMRITI_EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      SMRITI_AUDIT_READ_ACCESS: ${SMRITI_AUDIT_READ_ACCESS:-false}
+      # DB-backed multi-user api_credentials mode is enabled by default.
+      # Do NOT pass empty-string SMRITI_ACTIONS_API_KEY / SMRITI_ACTIONS_USER_ID, because
+      # their presence enables strict legacy-fallback validation at startup.
+    ports:
+      # Bind to loopback by default; place a TLS-terminating reverse proxy in front for remote access.
+      - "127.0.0.1:8001:8001"
+    volumes:
+      # Cache downloaded Hugging Face embedding weights across container restarts.
+      # Local smriti.db and storage/vectors.json are intentionally NEVER mounted.
+      - hf_cache:/home/smriti/.cache/huggingface
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/live', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
   postgres_data:
+  hf_cache:

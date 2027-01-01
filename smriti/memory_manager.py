@@ -52,8 +52,10 @@ class MemoryManager:
             q = q.filter(Memory.project_id == project_id)
         memories = q.all()
 
-        # Load persisted coexistence edges across memories in workspace
+        # Load persisted coexistence edges strictly scoped to the requested workspace
+        # (excludes other workspaces and legacy NULL workspace_id edges).
         coexisting_edges = db.query(RelationshipEdge).filter(
+            RelationshipEdge.workspace_id == workspace_id,
             RelationshipEdge.source_type == "memory",
             RelationshipEdge.target_type == "memory",
             RelationshipEdge.relation == "COEXISTS_WITH"
@@ -230,8 +232,9 @@ class MemoryManager:
                     p_mem.version = p_version.version_number
                     db.add(p_version)
 
-                    # Persist bidirectional COEXISTS_WITH relationship edges
+                    # Persist bidirectional COEXISTS_WITH relationship edges (strictly scoped to workspace)
                     existing_edge = db.query(RelationshipEdge).filter(
+                        RelationshipEdge.workspace_id == mem.workspace_id,
                         RelationshipEdge.source_type == "memory",
                         RelationshipEdge.target_type == "memory",
                         RelationshipEdge.relation == "COEXISTS_WITH",
@@ -246,7 +249,8 @@ class MemoryManager:
                             relation="COEXISTS_WITH",
                             target_type="memory",
                             target_id=p_mem.id,
-                            properties={"reason": reason or "Confirmed coexistence"}
+                            properties={"reason": reason or "Confirmed coexistence"},
+                            workspace_id=mem.workspace_id,
                         )
                         graph_service.add_edge(
                             db=db,
@@ -255,7 +259,8 @@ class MemoryManager:
                             relation="COEXISTS_WITH",
                             target_type="memory",
                             target_id=mem.id,
-                            properties={"reason": reason or "Confirmed coexistence"}
+                            properties={"reason": reason or "Confirmed coexistence"},
+                            workspace_id=mem.workspace_id,
                         )
 
         elif resolution_action == "supersede":
@@ -268,7 +273,8 @@ class MemoryManager:
                     source_id=superseded_by_id,
                     relation="SUPERSEDES",
                     target_type="memory",
-                    target_id=mem.id
+                    target_id=mem.id,
+                    workspace_id=mem.workspace_id,
                 )
         elif resolution_action == "deprecate":
             mem.status = "deprecated"

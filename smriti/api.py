@@ -25,7 +25,7 @@ from smriti.importers import registry as importer_registry
 from smriti.extraction import MemoryExtractor, HybridExtractionEngine, ClaimNormalizer
 from smriti.project_intelligence import project_intelligence_service
 from smriti.vector_store import vector_store
-from smriti.graph import graph_service
+from smriti.graph import KnowledgeGraphService, graph_service
 from smriti.retrieval import retrieval_engine
 from smriti.context_engine import context_engine
 from smriti.memory_manager import memory_manager
@@ -650,7 +650,8 @@ def import_conversations(
                                             source_id=mem.id,
                                             relation="SUPERSEDES",
                                             target_type="memory",
-                                            target_id=t_mem.id
+                                            target_id=t_mem.id,
+                                            workspace_id=mem.workspace_id,
                                         )
                                     db.commit()
 
@@ -709,8 +710,9 @@ def get_knowledge_graph(
     depth: int = 2,
     db: Session = Depends(get_db)
 ):
-    graph_service.sync_from_db(db, workspace_id=workspace_id)
-    return graph_service.get_subgraph(center_node=center_node, depth=depth)
+    request_graph = KnowledgeGraphService()
+    request_graph.sync_from_db(db, workspace_id=workspace_id)
+    return request_graph.get_subgraph(center_node=center_node, depth=depth)
 
 # --- Provider Capabilities ---
 @app.get("/api/v1/providers/capabilities")
@@ -749,7 +751,13 @@ def get_dashboard_stats(workspace_id: Optional[str] = None, db: Session = Depend
     active_projects = proj_q.count()
     total_conversations = conv_q.count()
     pending_reviews = rev_q.count()
-    stale_memories = rev_q.count()
+
+    # Count genuinely stale memories (age/stale_after/expired validity) once per memory,
+    # separate from pending `review_required` items. Excludes forgotten/superseded items.
+    from smriti.temporal import assess_freshness
+    now_utc = datetime.now(timezone.utc)
+    candidate_mems = mem_q.filter(Memory.status != "superseded").all()
+    stale_memories = sum(1 for m in candidate_mems if assess_freshness(m, now=now_utc).is_stale)
     accounts = db.query(ProviderAccount).count()
 
     recent_mems = mem_q.order_by(Memory.updated_at.desc()).limit(5).all()

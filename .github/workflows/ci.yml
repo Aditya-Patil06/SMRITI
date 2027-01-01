@@ -1,11 +1,38 @@
-name: SMRITI CI - Layer A & Layer B
+name: SMRITI CI - Layer A, Layer B & Container
 
 on: [push, pull_request]
 
 jobs:
-  test:
+  sqlite-tests:
+    name: SQLite Test Suite (CPU-only)
     runs-on: ubuntu-latest
-    
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+        cache: 'pip'
+
+    - name: Install CPU-only dependencies
+      run: |
+        tr -d '\r' < constraints.txt > /tmp/constraints-lf.txt
+        TORCH_VER="$(grep -E '^torch==' /tmp/constraints-lf.txt | head -n1 | cut -d'=' -f3)"
+        pip install --only-binary :all: --index-url https://download.pytorch.org/whl/cpu "torch==${TORCH_VER}+cpu"
+        grep -viE '^(cuda-|nvidia-|triton==)' /tmp/constraints-lf.txt \
+          | sed -E 's/^torch==([0-9][^ ;]*)$/torch==\1+cpu/' > /tmp/constraints-cpu.txt
+        pip install --only-binary :all: --no-binary project-smriti -c /tmp/constraints-cpu.txt ".[dev,phase3,phase4]"
+
+    - name: Run Layer A Tests (SQLite)
+      run: |
+        pytest -v --ignore=tests/test_phase3_pgvector.py
+
+  postgres-tests:
+    name: PostgreSQL 16 + pgvector & Migrations
+    runs-on: ubuntu-latest
+
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -16,33 +43,38 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U postgres -d smriti_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
 
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
         python-version: "3.11"
         cache: 'pip'
-        
-    - name: Install dependencies
+
+    - name: Install CPU-only dependencies
       run: |
-        pip install --only-binary :all: --no-binary project-smriti -c constraints.txt ".[dev,phase3,phase4]"
-        
-    - name: Run Layer A Tests (SQLite)
-      run: |
-        pytest -q --ignore=tests/test_phase3_pgvector.py
-        
-    - name: Run Layer B Alembic Migrations
+        tr -d '\r' < constraints.txt > /tmp/constraints-lf.txt
+        TORCH_VER="$(grep -E '^torch==' /tmp/constraints-lf.txt | head -n1 | cut -d'=' -f3)"
+        pip install --only-binary :all: --index-url https://download.pytorch.org/whl/cpu "torch==${TORCH_VER}+cpu"
+        grep -viE '^(cuda-|nvidia-|triton==)' /tmp/constraints-lf.txt \
+          | sed -E 's/^torch==([0-9][^ ;]*)$/torch==\1+cpu/' > /tmp/constraints-cpu.txt
+        pip install --only-binary :all: --no-binary project-smriti -c /tmp/constraints-cpu.txt ".[dev,phase3,phase4]"
+
+    - name: Verify Alembic upgrade, downgrade, and re-upgrade
       env:
         SMRITI_DATABASE_URL: "postgresql://postgres:postgrespassword@localhost:5432/smriti_test"
       run: |
         alembic upgrade head
+        alembic current
+        alembic downgrade -1
+        alembic upgrade head
+        alembic current
 
     - name: Run Layer B Tests (PostgreSQL + pgvector)
       env:
@@ -50,3 +82,107 @@ jobs:
         SMRITI_DATABASE_URL: "postgresql://postgres:postgrespassword@localhost:5432/smriti_test"
       run: |
         pytest tests/test_phase3_pgvector.py -v -s
+
+    - name: Verify Auth, MemoryService isolation, and Health Probes on PostgreSQL
+      env:
+        SMRITI_DATABASE_URL: "postgresql://postgres:postgrespassword@localhost:5432/smriti_test"
+      run: |
+        python - <<'PY'
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import sessionmaker
+        from fastapi.testclient import TestClient
+
+        import smriti.actions_app as actions_app
+        from smriti.auth import AuthenticationError, authenticate_bearer_token, create_credential, revoke_credential
+        from smriti.config import normalize_database_url
+        from smriti.memory_service import WorkspaceNotFoundError, memory_service
+        from smriti.models import ApiCredential, AuditLog, Memory, Project, User, Workspace, get_db
+
+        import os
+        db_url = normalize_database_url(os.environ["SMRITI_DATABASE_URL"])
+        engine = create_engine(db_url, pool_pre_ping=True)
+        Session = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+        with Session() as db:
+            db.execute(text("TRUNCATE TABLE audit_logs, api_credentials, embedding_metadata, memories, projects, workspaces, users CASCADE"))
+            db.add_all([
+                User(id="ci-u1", username="ci_alice"),
+                User(id="ci-u2", username="ci_bob"),
+            ])
+            db.flush()
+            db.add_all([
+                Workspace(id="ci-ws1", user_id="ci-u1", name="Alice WS1", is_default=True),
+                Workspace(id="ci-ws2", user_id="ci-u1", name="Alice WS2", is_default=False),
+                Workspace(id="ci-ws3", user_id="ci-u2", name="Bob WS1", is_default=True),
+            ])
+            db.flush()
+            db.add(Project(id="ci-p1", workspace_id="ci-ws1", name="Proj 1"))
+            db.flush()
+            db.add(Memory(id="ci-m1", workspace_id="ci-ws1", project_id="ci-p1", memory_type="fact", statement="CI alpha pg token", confidence=1.0))
+            db.commit()
+
+            cred, token = create_credential(db, user_id="ci-u1", label="ci-ws1", scopes=("read",), allowed_workspace_ids=("ci-ws1",))
+            ctx = authenticate_bearer_token(db, token, required_scope="read", audit_session_factory=Session, source_label="ci")
+            assert [w.id for w in memory_service.list_workspaces(db, user_id="ci-u1", auth_context=ctx)] == ["ci-ws1"]
+            try:
+                memory_service.search_memories(db, query="alpha", workspace_id="ci-ws2", user_id="ci-u1", auth_context=ctx)
+                raise AssertionError("Expected WorkspaceNotFoundError for ci-ws2")
+            except WorkspaceNotFoundError:
+                pass
+            revoke_credential(db, cred.id, actor_user_id="ci-u1")
+            try:
+                authenticate_bearer_token(db, token, required_scope="read", audit_session_factory=Session, source_label="ci")
+                raise AssertionError("Expected AuthenticationError after revocation")
+            except AuthenticationError:
+                pass
+            cred_id = cred.id
+            db.delete(db.query(ApiCredential).filter_by(id=cred_id).first())
+            db.commit()
+            preserved = db.query(AuditLog).filter_by(entity_id=cred_id, action="credential_created").first()
+            assert preserved is not None and preserved.credential_id is None and preserved.actor_user_id == "ci-u1"
+
+        def _override_db():
+            db = Session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        actions_app.app.dependency_overrides[get_db] = _override_db
+        try:
+            client = TestClient(actions_app.app)
+            assert client.get("/health/live").status_code == 200
+            assert client.get("/health/ready").status_code == 200
+        finally:
+            actions_app.app.dependency_overrides.clear()
+
+        print("CI_PG_AUTH_AND_HEALTH: PASS")
+        PY
+
+  docker-build:
+    name: Production Actions Container Build
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Build production Dockerfile
+      run: |
+        docker build -t smriti-actions:ci .
+
+    - name: Verify non-root user, CPU-only deps, and clean context
+      run: |
+        docker run --rm \
+          -e SMRITI_SECRET_KEY=ci-ephemeral-non-production-test-key \
+          --entrypoint python smriti-actions:ci -c "
+        import os, importlib.metadata as md, torch
+        assert os.getuid() == 10001, f'Expected UID 10001, got {os.getuid()}'
+        assert torch.version.cuda is None, f'Unexpected CUDA: {torch.version.cuda}'
+        forbidden = [d.metadata['Name'] for d in md.distributions() if d.metadata['Name'].lower().startswith(('cuda-', 'nvidia-', 'triton', 'pytest', 'mcp'))]
+        assert not forbidden, f'Forbidden packages in runtime image: {forbidden}'
+        for bad in ('/app/smriti.db', '/app/.env', '/app/storage/vectors.json'):
+            assert not os.path.exists(bad), f'Unexpected file in image: {bad}'
+        import smriti.actions_app as actions_app
+        assert actions_app.app is not None
+        print('DOCKER_IMAGE_CHECKS: PASS')
+        "
